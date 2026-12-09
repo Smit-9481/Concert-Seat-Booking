@@ -1,0 +1,67 @@
+services:
+  redis:
+    image: redis:7.2-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: concert
+      POSTGRES_PASSWORD: concert_secret
+      POSTGRES_DB: concert_booking
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U concert -d concert_booking"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  api:
+    build: .
+    environment:
+      APP_ENV: production
+      STORE_BACKEND: redis
+      DATABASE_URL: postgresql+asyncpg://concert:concert_secret@postgres:5432/concert_booking
+      REDIS_URL: redis://redis:6379/0
+      DEFAULT_HOLD_TTL_SECONDS: "180"
+      PAYMENT_GRACE_TTL_SECONDS: "60"
+      WAITING_ROOM_ENABLED: "true"
+      ML_BOT_DETECTION_ENABLED: "true"
+      ML_SEAT_RANKER_ENABLED: "true"
+    ports:
+      - "8000:8000"
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    command: >
+      sh -c "alembic upgrade head &&
+             uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 2"
+
+  worker:
+    build: .
+    environment:
+      APP_ENV: production
+      STORE_BACKEND: redis
+      DATABASE_URL: postgresql+asyncpg://concert:concert_secret@postgres:5432/concert_booking
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    command: ["python", "-m", "app.workers.runner"]
+
+volumes:
+  pgdata:
